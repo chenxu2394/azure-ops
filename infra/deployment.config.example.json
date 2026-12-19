@@ -1,0 +1,17 @@
+{
+  "location": "eastus2",
+  "bootstrapLocation": "eastus2",
+  "bootstrapResourceGroupName": "replace-with-bootstrap-resource-group",
+  "applicationResourceGroupName": "replace-with-azureops-resource-group",
+  "identityName": "replace-with-azureops-github-identity",
+  "azureOpsPlan": "replace-with-azureops-plan",
+  "azureOpsWebApp": "replace-with-globally-unique-webapp",
+  "ghcrPackageName": "azureops",
+  "ownerObjectId": "replace-with-owner-entra-object-id",
+  "partners": [
+    {
+      "objectId": "replace-with-partner-entra-object-id",
+      "resourceGroups": ["replace-with-resource-group"]
+    }
+  ]
+}

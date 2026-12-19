@@ -1,0 +1,143 @@
+name: Deploy AzureOps
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '**.md'
+      - 'scripts/bootstrap-azure.sh'
+
+permissions:
+  contents: read
+
+env:
+  AZUREOPS_APPLICATION_RESOURCE_GROUP: ${{ vars.AZUREOPS_APPLICATION_RESOURCE_GROUP }}
+  AZUREOPS_LOCATION: ${{ vars.AZUREOPS_LOCATION }}
+  AZUREOPS_PLAN_NAME: ${{ vars.AZUREOPS_PLAN_NAME }}
+  AZUREOPS_APP_NAME: ${{ vars.AZUREOPS_APP_NAME }}
+  AZUREOPS_GHCR_PACKAGE_NAME: ${{ vars.AZUREOPS_GHCR_PACKAGE_NAME || 'azureops' }}
+  AZUREOPS_AUTH_CLIENT_ID: ${{ vars.AZUREOPS_AUTH_CLIENT_ID }}
+  AZUREOPS_OWNER_OBJECT_ID: ${{ vars.AZUREOPS_OWNER_OBJECT_ID }}
+  AZUREOPS_PARTNERS: ${{ vars.AZUREOPS_PARTNERS }}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    if: vars.AZURE_BOOTSTRAPPED == 'true' && github.ref_name == vars.AZURE_DEPLOYMENT_BRANCH
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate AzureOps deployment configuration
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZUREOPS_AUTH_CLIENT_SECRET: ${{ secrets.AZUREOPS_AUTH_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          required=(
+            AZURE_CLIENT_ID
+            AZURE_TENANT_ID
+            AZURE_SUBSCRIPTION_ID
+            AZUREOPS_AUTH_CLIENT_SECRET
+            AZUREOPS_AUTH_CLIENT_ID
+            AZUREOPS_OWNER_OBJECT_ID
+            AZUREOPS_PARTNERS
+            AZUREOPS_APPLICATION_RESOURCE_GROUP
+            AZUREOPS_LOCATION
+            AZUREOPS_PLAN_NAME
+            AZUREOPS_APP_NAME
+            AZUREOPS_GHCR_PACKAGE_NAME
+          )
+          for name in "${required[@]}"; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing GitHub Actions configuration: ${name}" >&2
+              exit 1
+            fi
+          done
+          for name in AZURE_TENANT_ID AZUREOPS_AUTH_CLIENT_ID AZUREOPS_OWNER_OBJECT_ID; do
+            if [[ ! "${!name}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+              echo "Invalid GUID in ${name}" >&2
+              exit 1
+            fi
+          done
+          python3 scripts/validate_access_policy.py \
+            --owner "$AZUREOPS_OWNER_OBJECT_ID" --partners "$AZUREOPS_PARTNERS" >/dev/null
+          if [[ ! "$AZUREOPS_GHCR_PACKAGE_NAME" =~ ^[a-z0-9]+(([.]|__|_|-+)[a-z0-9]+)*$ ]]; then
+            echo "AZUREOPS_GHCR_PACKAGE_NAME must be a lowercase container package name" >&2
+            exit 1
+          fi
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create AzureOps App Service Plan if missing
+        run: |
+          az deployment group create \
+            --resource-group "$AZUREOPS_APPLICATION_RESOURCE_GROUP" \
+            --template-file infra/platform.bicep \
+            --parameters \
+              location="$AZUREOPS_LOCATION" \
+              appServicePlanName="$AZUREOPS_PLAN_NAME"
+
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push combined container
+        run: |
+          IMAGE_TAG="${GITHUB_SHA}"
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$AZUREOPS_GHCR_PACKAGE_NAME:$IMAGE_TAG"
+          docker build --tag "$IMAGE_NAME" .
+          docker push "$IMAGE_NAME"
+          echo "AZUREOPS_IMAGE=$IMAGE_NAME" >> "$GITHUB_ENV"
+
+      - name: Provision containerized AzureOps web app
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZUREOPS_AUTH_CLIENT_SECRET: ${{ secrets.AZUREOPS_AUTH_CLIENT_SECRET }}
+        run: |
+          az deployment group create \
+            --resource-group "$AZUREOPS_APPLICATION_RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters \
+              location="$AZUREOPS_LOCATION" \
+              appServicePlanName="$AZUREOPS_PLAN_NAME" \
+              appName="$AZUREOPS_APP_NAME" \
+              containerImage="$AZUREOPS_IMAGE" \
+              authTenantId="$AZURE_TENANT_ID" \
+              authClientId="$AZUREOPS_AUTH_CLIENT_ID" \
+              authClientSecret="$AZUREOPS_AUTH_CLIENT_SECRET" \
+              ownerObjectId="$AZUREOPS_OWNER_OBJECT_ID" \
+              partners="$AZUREOPS_PARTNERS"
+
+      - name: Grant AzureOps runtime identity access
+        run: |
+          bash scripts/reconcile-runtime-roles.sh \
+            "$AZUREOPS_APPLICATION_RESOURCE_GROUP" "$AZUREOPS_APP_NAME"
+
+      - name: Open protected AzureOps web app
+        run: |
+          az webapp update \
+            --resource-group "$AZUREOPS_APPLICATION_RESOURCE_GROUP" \
+            --name "$AZUREOPS_APP_NAME" \
+            --set publicNetworkAccess=Enabled \
+            --output none

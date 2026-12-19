@@ -1,0 +1,16 @@
+.git
+.github
+.vscode
+.azureops
+**/.venv
+**/__pycache__
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/node_modules
+**/.env
+**/.env.*
+infra/deployment.config.json
+infra/deployment.config.*.json
+apps/api/app/static
+apps/web/dist

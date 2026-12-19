@@ -1,0 +1,14 @@
+{
+  "name": "azureops",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Azure operations portal for safe, resource-scoped runtime management.",
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "dev:web": "pnpm --dir apps/web dev",
+    "build:web": "pnpm --dir apps/web build",
+    "test:api": "uv run --directory apps/api pytest",
+    "check:api": "uv run --directory apps/api python -m compileall app tests"
+  }
+}
+

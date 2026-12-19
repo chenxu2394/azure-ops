@@ -1,0 +1,44 @@
+name: AzureOps CI
+
+on:
+  workflow_call:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm build
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: latest
+      - run: uv sync --all-groups
+      - run: uv run pytest
+      - run: uv run ruff check --config pyproject.toml app tests ../../scripts/run_local_azure.py
+      - run: uv run ruff format --config pyproject.toml --check app tests ../../scripts/run_local_azure.py
+      - run: uv run mypy app tests ../../scripts/run_local_azure.py
